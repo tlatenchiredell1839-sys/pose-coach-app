@@ -390,7 +390,28 @@
     backdrop-filter: blur(10px);
     gap: 2px;
   }
-  .ctrl-btn span.ico { font-size: 17px; line-height: 1; }
+    .ctrl-btn span.ico { font-size: 17px; line-height: 1; }
+  .shutter-wrap {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+  .native-cam-btn {
+    padding: 8px 12px;
+    border-radius: 999px;
+    border: 1px solid rgba(240, 202, 134, 0.55);
+    background: rgba(240, 202, 134, 0.14);
+    color: var(--accent);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    backdrop-filter: blur(10px);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+  }
+  .native-cam-btn:active { transform: scale(0.95); }
   .shutter {
     width: 72px;
     height: 72px;
@@ -526,11 +547,18 @@
         <button class="ctrl-btn" id="btn-next-tip" title="换一条摆姿建议">
           <span class="ico">💡</span><span>换姿势</span>
         </button>
-        <button class="shutter" id="btn-shutter" aria-label="拍照"></button>
+        <div class="shutter-wrap">
+          <button class="shutter" id="btn-shutter" aria-label="网页高清快门"></button>
+        </div>
+        <button class="ctrl-btn" id="btn-native-cam" title="调用手机原相机拍满血原图">
+          <span class="ico">📸</span><span>原相机</span>
+        </button>
         <button class="ctrl-btn" id="btn-flip" title="切换前后摄">
           <span class="ico">🔄</span><span>翻转</span>
         </button>
       </div>
+      <!-- Hidden native system camera trigger (full hardware HDR / 12MP–48MP!) -->
+      <input type="file" id="native-cam-input" accept="image/*" capture="environment" style="display:none" />
     </div>
 
     <!-- Flash Effect -->
@@ -590,6 +618,7 @@
   // State
   let poseLandmarker = null;
   let currentStream = null;
+  let imageCapture = null;
   let facingMode = "environment"; // back camera default on phone
   let isDemo = false;
   let showSkeleton = true;
@@ -920,14 +949,25 @@
     requestAnimationFrame(loop);
   }
 
-  // Camera Start
+  // Camera Start (request highest available sensor resolution up to 4K!)
   async function startCamera() {
     try {
       if (currentStream) currentStream.getTracks().forEach((t) => t.stop());
       currentStream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode, width: { ideal: 1280 }, height: { ideal: 1920 } },
+        video: {
+          facingMode,
+          width: { ideal: 3840 },
+          height: { ideal: 2160 },
+        },
         audio: false,
       });
+      const track = currentStream.getVideoTracks()[0];
+      // Set up ImageCapture API for full-resolution still photos on supported phones (Android Chrome)
+      if (track && typeof window.ImageCapture !== "undefined") {
+        try { imageCapture = new ImageCapture(track); } catch (_) { imageCapture = null; }
+      } else {
+        imageCapture = null;
+      }
       video.srcObject = currentStream;
       video.classList.toggle("mirror", facingMode === "user");
       video.style.display = "block";
@@ -976,14 +1016,28 @@
     }
   }
 
-  // Capture photo WITH live filter (without UI/skeleton!)
-  function capturePhoto() {
+  // Capture photo WITH live filter (uses ImageCapture full-res photo when available!)
+  async function capturePhoto() {
     flashEl.classList.add("show");
     setTimeout(() => flashEl.classList.remove("show"), 90);
 
-    const src = isDemo ? demoCanvas : video;
-    const sw = isDemo ? demoCanvas.width : video.videoWidth;
-    const sh = isDemo ? demoCanvas.height : video.videoHeight;
+    let imgSource = isDemo ? demoCanvas : video;
+    let sw = isDemo ? demoCanvas.width : video.videoWidth;
+    let sh = isDemo ? demoCanvas.height : video.videoHeight;
+    let bitmapToClose = null;
+
+    if (!isDemo && imageCapture) {
+      try {
+        const blob = await imageCapture.takePhoto();
+        const bmp = await createImageBitmap(blob);
+        imgSource = bmp;
+        sw = bmp.width;
+        sh = bmp.height;
+        bitmapToClose = bmp;
+      } catch (_) {
+        // Fallback smoothly to max-res video frame
+      }
+    }
     if (!sw || !sh) return;
 
     const c = document.createElement("canvas");
@@ -991,7 +1045,6 @@
     c.height = sh;
     const ctx = c.getContext("2d");
 
-    // Apply CSS filter onto captured canvas
     const filterMap = {
       "filter-none": "none",
       "filter-fuji": "contrast(1.06) saturate(0.88) brightness(1.02) sepia(0.08) hue-rotate(-3deg)",
@@ -1003,13 +1056,50 @@
       ctx.translate(sw, 0);
       ctx.scale(-1, 1);
     }
-    ctx.drawImage(src, 0, 0, sw, sh);
+    ctx.drawImage(imgSource, 0, 0, sw, sh);
+    if (bitmapToClose && bitmapToClose.close) bitmapToClose.close();
 
-    const url = c.toDataURL("image/jpeg", 0.94);
+    const url = c.toDataURL("image/jpeg", 0.96);
     previewImg.src = url;
     btnDownload.href = url;
     previewModal.classList.add("show");
   }
+
+  // Native System Camera (full hardware HDR / multi-frame denoising / real lens quality!)
+  const nativeCamInput = document.getElementById("native-cam-input");
+  document.getElementById("btn-native-cam").addEventListener("click", () => {
+    nativeCamInput.setAttribute("capture", facingMode === "user" ? "user" : "environment");
+    nativeCamInput.click();
+  });
+  nativeCamInput.addEventListener("change", (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      const img = new Image();
+      img.onload = () => {
+        const c = document.createElement("canvas");
+        c.width = img.naturalWidth;
+        c.height = img.naturalHeight;
+        const ctx = c.getContext("2d");
+        const filterMap = {
+          "filter-none": "none",
+          "filter-fuji": "contrast(1.06) saturate(0.88) brightness(1.02) sepia(0.08) hue-rotate(-3deg)",
+          "filter-dark": "contrast(1.22) brightness(0.84) saturate(0.76) sepia(0.06)",
+          "filter-fresh": "brightness(1.08) contrast(0.95) saturate(1.08) hue-rotate(4deg)",
+        };
+        ctx.filter = filterMap[currentFilter] || "none";
+        ctx.drawImage(img, 0, 0);
+        const url = c.toDataURL("image/jpeg", 0.96);
+        previewImg.src = url;
+        btnDownload.href = url;
+        previewModal.classList.add("show");
+      };
+      img.src = ev.target.result;
+    };
+    reader.readAsDataURL(file);
+    nativeCamInput.value = "";
+  });
 
   // Event Bindings
   document.getElementById("btn-start-cam").addEventListener("click", startCamera);
