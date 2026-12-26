@@ -1,0 +1,1075 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+<meta name="theme-color" content="#080a0f" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<link rel="manifest" href="./manifest.json" />
+<link rel="icon" type="image/svg+xml" href="./icon.svg" />
+<title>取景教练 · AI 人像摆姿辅助</title>
+<style>
+  :root {
+    --bg: #07090d;
+    --panel: rgba(14, 18, 26, 0.78);
+    --panel-strong: rgba(18, 23, 33, 0.92);
+    --border: rgba(255, 255, 255, 0.14);
+    --text: #f3f5f8;
+    --muted: rgba(235, 240, 248, 0.65);
+    --accent: #f0ca86;
+    --accent-dim: rgba(240, 202, 134, 0.22);
+    --ok: #7be0ab;
+    --warn: #f7c56e;
+    --ice: #8ec3f6;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+  }
+
+  .app {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    background: radial-gradient(circle at 50% 20%, #141a28 0%, #07090d 65%);
+  }
+
+  /* Viewfinder Frame */
+  .stage {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    max-width: 560px;
+    overflow: hidden;
+    background: #040507;
+    box-shadow: 0 24px 80px rgba(0, 0, 0, 0.75);
+  }
+  @media (min-width: 600px) {
+    .stage {
+      height: min(94vh, 920px);
+      border-radius: 30px;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+    }
+  }
+
+  #video, #overlay, #demo-canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  #video.mirror { transform: scaleX(-1); }
+  #overlay { pointer-events: none; z-index: 4; }
+  #demo-canvas { display: none; z-index: 2; }
+
+  /* Live Film Filters */
+  .filter-none  { filter: none; }
+  .filter-fuji  { filter: contrast(1.06) saturate(0.88) brightness(1.02) sepia(0.08) hue-rotate(-3deg); }
+  .filter-dark  { filter: contrast(1.22) brightness(0.84) saturate(0.76) sepia(0.06); }
+  .filter-fresh { filter: brightness(1.08) contrast(0.95) saturate(1.08) hue-rotate(4deg); }
+
+  /* Subtle cinematic vignette */
+  .vignette {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 3;
+    background: linear-gradient(
+      to bottom,
+      rgba(5, 7, 11, 0.62) 0%,
+      rgba(5, 7, 11, 0.08) 18%,
+      rgba(5, 7, 11, 0.0) 60%,
+      rgba(5, 7, 11, 0.85) 100%
+    );
+  }
+
+  /* Rule of Thirds Grid */
+  .grid {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 3;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    grid-template-rows: repeat(3, 1fr);
+    opacity: 0.72;
+    transition: opacity 0.25s;
+  }
+  .grid.hidden { opacity: 0; }
+  .grid div {
+    border-right: 1px solid rgba(255, 255, 255, 0.18);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.18);
+  }
+  .grid div:nth-child(3n) { border-right: none; }
+  .grid div:nth-child(n+7) { border-bottom: none; }
+
+  /* Gyro Crosshair Level (doka-inspired!) */
+  .level-guide {
+    position: absolute;
+    left: 50%;
+    top: 44%;
+    width: 112px;
+    height: 112px;
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+    z-index: 5;
+    transition: opacity 0.25s;
+  }
+  .level-guide.hidden { opacity: 0; }
+  .level-ring {
+    position: absolute;
+    inset: 22px;
+    border-radius: 50%;
+    border: 1.5px dashed rgba(240, 202, 134, 0.55);
+  }
+  .level-dot {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: var(--accent);
+    box-shadow: 0 0 14px rgba(240, 202, 134, 0.85);
+    transform: translate(-50%, -50%);
+    transition: transform 0.08s linear, background 0.2s;
+  }
+  .level-dot.aligned {
+    background: var(--ok);
+    box-shadow: 0 0 16px rgba(123, 224, 171, 0.9);
+  }
+  .level-cross-h, .level-cross-v {
+    position: absolute;
+    background: rgba(255, 255, 255, 0.35);
+  }
+  .level-cross-h { left: 42px; right: 42px; top: 50%; height: 1px; transform: translateY(-50%); }
+  .level-cross-v { top: 42px; bottom: 42px; left: 50%; width: 1px; transform: translateX(-50%); }
+
+  /* Top Bar */
+  .topbar {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    padding: max(14px, env(safe-area-inset-top)) 14px 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    z-index: 10;
+  }
+  .brand-pill {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 12px;
+    border-radius: 999px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    backdrop-filter: blur(12px);
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: 0.3px;
+  }
+  .status-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--warn);
+    box-shadow: 0 0 10px var(--warn);
+  }
+  .status-dot.ready { background: var(--ok); box-shadow: 0 0 10px var(--ok); }
+  .top-actions {
+    display: flex;
+    gap: 6px;
+  }
+  .chip-btn {
+    padding: 6px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--panel);
+    color: var(--text);
+    font-size: 12px;
+    cursor: pointer;
+    backdrop-filter: blur(10px);
+    transition: all 0.18s;
+  }
+  .chip-btn.active {
+    background: var(--accent-dim);
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  .chip-btn:active { transform: scale(0.95); }
+
+  /* Start Overlay (before camera starts) */
+  .welcome {
+    position: absolute;
+    inset: 0;
+    z-index: 20;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 32px 26px;
+    text-align: center;
+    background: radial-gradient(circle at 50% 32%, rgba(28, 39, 58, 0.94), rgba(7, 9, 13, 0.98));
+    transition: opacity 0.35s, visibility 0.35s;
+  }
+  .welcome.hidden { opacity: 0; visibility: hidden; pointer-events: none; }
+  .welcome-badge {
+    display: inline-block;
+    padding: 5px 12px;
+    margin-bottom: 16px;
+    border-radius: 999px;
+    border: 1px solid rgba(240, 202, 134, 0.45);
+    background: rgba(240, 202, 134, 0.12);
+    color: var(--accent);
+    font-size: 12px;
+    letter-spacing: 0.6px;
+  }
+  .welcome h1 {
+    font-size: 26px;
+    line-height: 1.3;
+    margin-bottom: 10px;
+    font-weight: 700;
+  }
+  .welcome p {
+    font-size: 14px;
+    line-height: 1.65;
+    color: var(--muted);
+    max-width: 310px;
+    margin-bottom: 26px;
+  }
+  .welcome-btns {
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+    width: 100%;
+    max-width: 260px;
+  }
+  .primary-btn {
+    padding: 13px 20px;
+    border-radius: 999px;
+    border: none;
+    background: linear-gradient(135deg, #f3d296, #dfb063);
+    color: #161108;
+    font-size: 15px;
+    font-weight: 700;
+    cursor: pointer;
+    box-shadow: 0 10px 26px rgba(240, 202, 134, 0.28);
+  }
+  .secondary-btn {
+    padding: 11px 18px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--text);
+    font-size: 14px;
+    cursor: pointer;
+  }
+  .welcome-note {
+    margin-top: 16px;
+    font-size: 12px;
+    color: rgba(255, 255, 255, 0.45);
+    line-height: 1.5;
+  }
+
+  /* Bottom Coaching Area */
+  .hud-bottom {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    padding: 12px 14px max(18px, env(safe-area-inset-bottom));
+    z-index: 10;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  /* Live AI Coach Card */
+  .coach-card {
+    background: var(--panel-strong);
+    border: 1px solid rgba(240, 202, 134, 0.28);
+    border-radius: 18px;
+    padding: 11px 14px;
+    backdrop-filter: blur(16px);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  }
+  .coach-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 5px;
+    font-size: 11.5px;
+  }
+  .coach-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .coach-metrics {
+    color: var(--muted);
+    font-size: 11px;
+  }
+  .coach-tip {
+    font-size: 14.5px;
+    line-height: 1.48;
+    font-weight: 600;
+    color: #fff;
+    margin-bottom: 4px;
+  }
+  .coach-script {
+    font-size: 12.5px;
+    line-height: 1.45;
+    color: var(--ice);
+  }
+
+  /* Scene & Filter Pills */
+  .pill-row {
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+  }
+  .pill-row::-webkit-scrollbar { display: none; }
+  .pill {
+    flex: 0 0 auto;
+    padding: 5px 11px;
+    border-radius: 999px;
+    font-size: 12px;
+    border: 1px solid var(--border);
+    background: rgba(15, 20, 30, 0.72);
+    color: var(--muted);
+    cursor: pointer;
+    backdrop-filter: blur(8px);
+  }
+  .pill.active {
+    background: var(--accent-dim);
+    border-color: var(--accent);
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  /* Shutter Bar */
+  .controls {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 2px 10px 0;
+  }
+  .ctrl-btn {
+    width: 48px;
+    height: 48px;
+    border-radius: 50%;
+    border: 1px solid var(--border);
+    background: var(--panel);
+    color: var(--text);
+    font-size: 11px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    backdrop-filter: blur(10px);
+    gap: 2px;
+  }
+  .ctrl-btn span.ico { font-size: 17px; line-height: 1; }
+  .shutter {
+    width: 72px;
+    height: 72px;
+    border-radius: 50%;
+    border: 3px solid rgba(255, 255, 255, 0.92);
+    background: transparent;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: transform 0.12s;
+  }
+  .shutter::after {
+    content: "";
+    width: 56px;
+    height: 56px;
+    border-radius: 50%;
+    background: #fff;
+    transition: transform 0.12s;
+  }
+  .shutter:active { transform: scale(0.94); }
+  .shutter:active::after { transform: scale(0.88); background: var(--accent); }
+
+  /* Flash */
+  .flash {
+    position: absolute;
+    inset: 0;
+    background: #fff;
+    opacity: 0;
+    pointer-events: none;
+    z-index: 30;
+    transition: opacity 0.18s ease-out;
+  }
+  .flash.show { opacity: 0.92; transition: none; }
+
+  /* Photo Preview Modal */
+  .preview-modal {
+    position: absolute;
+    inset: 0;
+    z-index: 40;
+    background: rgba(5, 7, 11, 0.96);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    gap: 16px;
+    opacity: 0;
+    visibility: hidden;
+    transition: opacity 0.2s;
+  }
+  .preview-modal.show { opacity: 1; visibility: visible; }
+  .preview-modal img {
+    max-width: 100%;
+    max-height: 74%;
+    border-radius: 16px;
+    border: 1px solid var(--border);
+    box-shadow: 0 20px 60px rgba(0,0,0,0.7);
+  }
+  .preview-actions {
+    display: flex;
+    gap: 12px;
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="stage" id="stage">
+    <video id="video" playsinline autoplay muted class="filter-fuji"></video>
+    <canvas id="demo-canvas" class="filter-fuji"></canvas>
+    <div class="vignette"></div>
+
+    <!-- Rule of thirds grid -->
+    <div class="grid" id="grid">
+      <div></div><div></div><div></div>
+      <div></div><div></div><div></div>
+      <div></div><div></div><div></div>
+    </div>
+
+    <!-- Gyroscope Level Guide (doka-inspired) -->
+    <div class="level-guide" id="level-guide">
+      <div class="level-ring"></div>
+      <div class="level-cross-h"></div>
+      <div class="level-cross-v"></div>
+      <div class="level-dot aligned" id="level-dot"></div>
+    </div>
+
+    <!-- Real-time Skeleton Overlay -->
+    <canvas id="overlay"></canvas>
+
+    <!-- Top Status & Toggles -->
+    <div class="topbar">
+      <div class="brand-pill">
+        <span class="status-dot" id="status-dot"></span>
+        <span id="status-text">取景教练 · 就绪</span>
+      </div>
+      <div class="top-actions">
+        <button class="chip-btn active" id="btn-grid">九宫格</button>
+        <button class="chip-btn active" id="btn-skel">骨架</button>
+        <button class="chip-btn active" id="btn-level">水平仪</button>
+      </div>
+    </div>
+
+    <!-- Bottom Coaching HUD -->
+    <div class="hud-bottom">
+      <div class="coach-card">
+        <div class="coach-header">
+          <span class="coach-tag">✨ <span id="coach-mode-label">AI 摆姿教练</span></span>
+          <span class="coach-metrics" id="coach-metrics">等待检测人像…</span>
+        </div>
+        <div class="coach-tip" id="coach-tip">把人物放进取景框，我会自动看动作给你支招</div>
+        <div class="coach-script" id="coach-script">💬 可以对模特说：“先放松站好，我们试试侧身 15° 看向镜头”</div>
+      </div>
+
+      <!-- Scene Presets -->
+      <div class="pill-row" id="scene-row">
+        <button class="pill active" data-scene="street">街拍站姿</button>
+        <button class="pill" data-scene="pillar">靠墙/柱子</button>
+        <button class="pill" data-scene="cafe">咖啡店坐姿</button>
+        <button class="pill" data-scene="mood">暗调情绪感</button>
+      </div>
+
+      <!-- Filter Presets -->
+      <div class="pill-row" id="filter-row">
+        <button class="pill active" data-filter="filter-fuji">富士 CC</button>
+        <button class="pill" data-filter="filter-dark">暗调电影</button>
+        <button class="pill" data-filter="filter-fresh">日系清透</button>
+        <button class="pill" data-filter="filter-none">原图</button>
+      </div>
+
+      <!-- Shutter Controls -->
+      <div class="controls">
+        <button class="ctrl-btn" id="btn-next-tip" title="换一条摆姿建议">
+          <span class="ico">💡</span><span>换姿势</span>
+        </button>
+        <button class="shutter" id="btn-shutter" aria-label="拍照"></button>
+        <button class="ctrl-btn" id="btn-flip" title="切换前后摄">
+          <span class="ico">🔄</span><span>翻转</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Flash Effect -->
+    <div class="flash" id="flash"></div>
+
+    <!-- Photo Preview Modal -->
+    <div class="preview-modal" id="preview-modal">
+      <img id="preview-img" alt="拍摄成片" />
+      <div class="preview-actions">
+        <a class="primary-btn" id="btn-download" download="pose-coach-photo.jpg" style="text-decoration:none;">保存照片</a>
+        <button class="secondary-btn" id="btn-close-preview">继续拍</button>
+      </div>
+    </div>
+
+    <!-- Welcome Screen -->
+    <div class="welcome" id="welcome">
+      <span class="welcome-badge">AI 摄影辅助 · 可交互原型</span>
+      <h1>拍人像时，手机实时<br/>教你指挥模特摆姿势</h1>
+      <p>自动识别镜头里的人像“火柴人骨架”与站位，用大白话实时提示你：怎么调动作、怎么退后变焦、怎么对模特说话。</p>
+      <div class="welcome-btns">
+        <button class="primary-btn" id="btn-start-cam">📷 打开摄像头体验</button>
+        <button class="secondary-btn" id="btn-start-demo">🎬 先用演示模式看看效果</button>
+      </div>
+      <div class="welcome-note">
+        纯本地浏览器运行，不会上传你的任何画面<br/>
+        没摄像头也没关系，点「演示模式」就能立刻体验！
+      </div>
+    </div>
+  </div>
+</div>
+
+<script type="module">
+  import { FilesetResolver, PoseLandmarker } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
+
+  // DOM refs
+  const video = document.getElementById("video");
+  const overlay = document.getElementById("overlay");
+  const demoCanvas = document.getElementById("demo-canvas");
+  const octx = overlay.getContext("2d");
+  const dctx = demoCanvas.getContext("2d");
+
+  const welcome = document.getElementById("welcome");
+  const statusDot = document.getElementById("status-dot");
+  const statusText = document.getElementById("status-text");
+  const coachTip = document.getElementById("coach-tip");
+  const coachScript = document.getElementById("coach-script");
+  const coachMetrics = document.getElementById("coach-metrics");
+  const coachModeLabel = document.getElementById("coach-mode-label");
+  const levelDot = document.getElementById("level-dot");
+  const gridEl = document.getElementById("grid");
+  const levelEl = document.getElementById("level-guide");
+  const flashEl = document.getElementById("flash");
+  const previewModal = document.getElementById("preview-modal");
+  const previewImg = document.getElementById("preview-img");
+  const btnDownload = document.getElementById("btn-download");
+
+  // State
+  let poseLandmarker = null;
+  let currentStream = null;
+  let facingMode = "environment"; // back camera default on phone
+  let isDemo = false;
+  let showSkeleton = true;
+  let showGrid = true;
+  let showLevel = true;
+  let currentFilter = "filter-fuji";
+  let currentScene = "street";
+  let tipCycleIdx = 0;
+  let lastVideoTime = -1;
+  let lastTipUpdate = 0;
+  let activeTip = null;
+  let demoFrame = 0;
+
+  // Photographer-friendly curated posing scripts per scene
+  const SCENE_SCRIPTS = {
+    street: [
+      { tip: "尝试「左三分七分身」，往后退 1 步拉长比例", script: "💬 可以对模特说：“脚一前一后站，重心放后脚，肩膀放松侧过来一点～”" },
+      { tip: "打破对称：让一只手有“事”可做", script: "💬 可以对模特说：“左手轻轻插兜，右手自然垂着或者轻拢一下耳边头发。”" },
+      { tip: "抓拍动态感更自然，比干站出片十倍", script: "💬 可以对模特说：“假装往我这边慢走两步，听到我喊停就回头看我！”" },
+      { tip: "眼神稍微错开镜头，更有故事感", script: "💬 可以对模特说：“别死盯镜头啦，下巴微收，看向我左肩膀旁边那里。”" },
+    ],
+    pillar: [
+      { tip: "借助柱子或墙面制造纵向线条与立体光影", script: "💬 可以对模特说：“半边肩膀轻轻靠在柱子上，另一只脚往前轻点半步。”" },
+      { tip: "参考 doka 同款：退后切到 2x 长焦拍七分身", script: "💬 可以对模特说：“双手轻扣放在身前，头微微歪向靠柱子的那边，笑得浅一点。”" },
+      { tip: "一手扶墙打造“松弛感”三角构图", script: "💬 可以对模特说：“抬起靠近墙的那只手轻轻搭在柱子上，回头自然看我一眼。”" },
+    ],
+    cafe: [
+      { tip: "坐姿切忌坐满椅子，坐前 1/3 更显腿长", script: "💬 可以对模特说：“往前坐一点点，背挺直，一只手轻轻托住下巴或者扶杯子。”" },
+      { tip: "把前景（杯子/花束）放进画面下方营造氛围", script: "💬 可以对模特说：“端起咖啡假装刚喝完放下，低头看桌面微笑。”" },
+      { tip: "俯拍 15° 拍桌边半身特写最显温柔", script: "💬 可以对模特说：“胳膊肘轻搭桌沿，脸微微向窗户光线那边转过去。”" },
+    ],
+    mood: [
+      { tip: "切换「暗调电影」滤镜，侧光打亮半张脸", script: "💬 可以对模特说：“别笑，下巴微微抬高 5°，眼神冷一点直直看镜头。”" },
+      { tip: "把人物放在右侧三分线，左侧留出暗部呼吸感", script: "💬 可以对模特说：“身体侧向暗处，只把脸转回来迎着光，发丝随风吹一下。”" },
+      { tip: "留白就是高级感，试着把手机稍微放低仰拍", script: "💬 可以对模特说：“慢慢闭眼深吸一口气，数一二再睁开看镜头。”" },
+    ],
+  };
+
+  // Pose Skeleton Connections (MediaPipe 33 indices)
+  const CONNECTIONS = [
+    [11, 12], [11, 13], [13, 15], [12, 14], [14, 16],
+    [11, 23], [12, 24], [23, 24],
+    [23, 25], [25, 27], [24, 26], [26, 28],
+    [0, 11], [0, 12],
+  ];
+
+  // Initialize MediaPipe Pose Landmarker (graceful offline fallback)
+  async function initPoseModel() {
+    statusText.textContent = "加载 AI 眼睛中…";
+    try {
+      const vision = await FilesetResolver.forVisionTasks(
+        "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
+      );
+      poseLandmarker = await PoseLandmarker.createFromOptions(vision, {
+        baseOptions: {
+          modelAssetPath:
+            "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",
+          delegate: "GPU",
+        },
+        runningMode: "VIDEO",
+        numPoses: 1,
+      });
+      statusDot.classList.add("ready");
+      statusText.textContent = "AI 姿态识别 · 运行中";
+    } catch (err) {
+      console.warn("MediaPipe load failed, falling back to guide mode:", err);
+      statusDot.classList.add("ready");
+      statusText.textContent = "构图教练 · 指南模式";
+    }
+  }
+
+  // Real-time Pose Analysis -> Plain Chinese Photography Tips!
+  function analyzePose(lm) {
+    const nose = lm[0];
+    const lEye = lm[2], rEye = lm[5];
+    const lSh = lm[11], rSh = lm[12];
+    const lEl = lm[13], rEl = lm[14];
+    const lWr = lm[15], rWr = lm[16];
+    const lHip = lm[23], rHip = lm[24];
+    const lAnk = lm[27], rAnk = lm[28];
+
+    const shoulderWidth = Math.hypot(lSh.x - rSh.x, lSh.y - rSh.y);
+    const torsoH = Math.abs(((lHip.y + rHip.y) / 2) - ((lSh.y + rSh.y) / 2));
+    const centerX = (lSh.x + rSh.x) / 2;
+    const headTiltDeg = Math.atan2(lEye.y - rEye.y, lEye.x - rEye.x) * (180 / Math.PI);
+    const shTiltDeg = Math.atan2(lSh.y - rSh.y, lSh.x - rSh.x) * (180 / Math.PI);
+
+    // Distance / framing estimate
+    let framing = "七分身";
+    if (torsoH > 0.34) framing = "太近(特写)";
+    else if (lAnk.visibility > 0.5 && rAnk.visibility > 0.5 && lAnk.y < 0.96) framing = "全身照";
+    else if (torsoH < 0.16) framing = "偏远";
+
+    // Arms stiffness: check if both elbows & wrists hang almost straight along torso sides
+    const lArmDx = Math.abs(lWr.x - lSh.x) / (shoulderWidth + 1e-4);
+    const rArmDx = Math.abs(rWr.x - rSh.x) / (shoulderWidth + 1e-4);
+    const lArmDown = lWr.y > lEl.y && lEl.y > lSh.y;
+    const rArmDown = rWr.y > rEl.y && rEl.y > rSh.y;
+    const armsStiff = lArmDown && rArmDown && lArmDx < 0.42 && rArmDx < 0.42;
+
+    // Facing straight-on check (shoulder width large relative to torso height)
+    const bodyRatio = shoulderWidth / (torsoH + 1e-4);
+    const tooStraight = bodyRatio > 0.80 && Math.abs(shTiltDeg) < 5;
+
+    const metrics = `景别：${framing} · 站位：${centerX < 0.42 ? "左三分" : centerX > 0.58 ? "右三分" : "居中"}`;
+
+    // Prioritized coaching rules
+    if (torsoH > 0.36) {
+      return {
+        metrics,
+        tip: "⚠️ 站得太近啦：往后退约 1～1.5 米（更好构图）",
+        script: "💬 或者切到 2x 长焦拍半身，人物脸型会更立体显瘦！",
+        good: false,
+      };
+    }
+    if (armsStiff) {
+      return {
+        metrics,
+        tip: "💡 检测到双臂贴身略僵硬，给手找点动作～",
+        script: "💬 可以对模特说：“一只手插兜或轻搭腰侧，另一手自然放松或拨一下头发。”",
+        good: false,
+      };
+    }
+    if (tooStraight && Math.abs(headTiltDeg) < 4) {
+      return {
+        metrics,
+        tip: "💡 身体正对镜头偏板正，稍微转一下更好看",
+        script: "💬 可以对模特说：“肩膀轻轻侧转 15°，头微歪一点点，下巴轻收看向镜头～”",
+        good: false,
+      };
+    }
+    if (Math.abs(centerX - 0.5) < 0.08 && currentScene !== "mood") {
+      return {
+        metrics,
+        tip: "📐 试试把人物放到左右三分线上，画面更有高级感",
+        script: "💬 轻微平移手机，把人物落在九宫格竖线上，旁边留出背景呼吸感。",
+        good: true,
+      };
+    }
+    const pool = SCENE_SCRIPTS[currentScene];
+    const preset = pool[tipCycleIdx % pool.length];
+    return {
+      metrics,
+      tip: "✅ 姿势很棒！可以按下快门或尝试进阶变化",
+      script: preset.script,
+      good: true,
+    };
+  }
+
+  // Draw glowing delicate stick-figure overlay
+  function drawSkeleton(lm, w, h, mirror = false) {
+    octx.clearRect(0, 0, w, h);
+    if (!showSkeleton || !lm) return;
+
+    const px = (p) => (mirror ? (1 - p.x) * w : p.x * w);
+    const py = (p) => p.y * h;
+
+    octx.save();
+    // Soft glowing bones
+    octx.strokeStyle = "rgba(240, 202, 134, 0.78)";
+    octx.lineWidth = 2.5;
+    octx.shadowColor = "rgba(240, 202, 134, 0.65)";
+    octx.shadowBlur = 10;
+    octx.lineCap = "round";
+
+    for (const [a, b] of CONNECTIONS) {
+      const pa = lm[a], pb = lm[b];
+      if (!pa || !pb) continue;
+      if ((pa.visibility ?? 1) < 0.35 || (pb.visibility ?? 1) < 0.35) continue;
+      octx.beginPath();
+      octx.moveTo(px(pa), py(pa));
+      octx.lineTo(px(pb), py(pb));
+      octx.stroke();
+    }
+
+    // Key joints
+    for (const idx of [0, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28]) {
+      const p = lm[idx];
+      if (!p || (p.visibility ?? 1) < 0.35) continue;
+      octx.beginPath();
+      octx.arc(px(p), py(p), idx === 0 ? 5.5 : 4, 0, Math.PI * 2);
+      octx.fillStyle = idx === 0 ? "#8ec3f6" : "#fff6df";
+      octx.fill();
+    }
+    octx.restore();
+  }
+
+  // Built-in interactive Demo Silhouette (no webcam needed!)
+  function renderDemoFrame() {
+    const w = demoCanvas.width = demoCanvas.clientWidth;
+    const h = demoCanvas.height = demoCanvas.clientHeight;
+    demoFrame++;
+    const t = demoFrame * 0.025;
+
+    // Moody studio pillar + sunlit greenery backdrop inspired by the Douyin doka video
+    const bg = dctx.createLinearGradient(0, 0, w, h);
+    bg.addColorStop(0, "#101816");
+    bg.addColorStop(0.55, "#192622");
+    bg.addColorStop(1, "#0d1216");
+    dctx.fillStyle = bg;
+    dctx.fillRect(0, 0, w, h);
+
+    // Sunlit concrete pillar on right third
+    const px = w * 0.68;
+    const pg = dctx.createLinearGradient(px, 0, w, 0);
+    pg.addColorStop(0, "#3b3e3d");
+    pg.addColorStop(0.28, "#8c897d");
+    pg.addColorStop(0.65, "#464947");
+    pg.addColorStop(1, "#252827");
+    dctx.fillStyle = pg;
+    dctx.fillRect(px, 0, w - px, h);
+
+    // Sunlight beam stripe
+    const beam = dctx.createLinearGradient(0, 0, w, h * 0.85);
+    beam.addColorStop(0, "rgba(255, 232, 185, 0.16)");
+    beam.addColorStop(0.45, "rgba(255, 232, 185, 0.02)");
+    beam.addColorStop(1, "rgba(0,0,0,0)");
+    dctx.fillStyle = beam;
+    dctx.fillRect(0, 0, w, h);
+
+    // Animated model figure on left-third line (switching gracefully between stiff -> relaxed -> angled pose!)
+    const sway = Math.sin(t) * 0.008;
+    const headBob = Math.sin(t * 0.8) * 0.006;
+    const mode = Math.floor(demoFrame / 150) % 3; // cycles every ~2.5s
+
+    const cx = w * (0.40 + sway);
+    const hy = h * (0.29 + headBob);
+
+    // Soft backlit silhouette shape
+    dctx.save();
+    dctx.fillStyle = "rgba(20, 22, 26, 0.88)";
+    dctx.strokeStyle = "rgba(248, 224, 178, 0.35)";
+    dctx.lineWidth = 2.5;
+    dctx.beginPath();
+    dctx.ellipse(cx, hy, w * 0.058, h * 0.044, mode === 1 ? -0.14 : 0.06, 0, Math.PI * 2);
+    dctx.fill();
+    dctx.stroke();
+
+    // Soft coat/dress silhouette
+    dctx.beginPath();
+    dctx.moveTo(cx - w * 0.085, hy + h * 0.068);
+    dctx.quadraticCurveTo(cx, hy + h * 0.055, cx + w * 0.085, hy + h * 0.070);
+    dctx.lineTo(cx + w * 0.11, h * 0.82);
+    dctx.lineTo(cx - w * 0.115, h * 0.82);
+    dctx.closePath();
+    dctx.fill();
+    dctx.stroke();
+    dctx.restore();
+
+    // Construct matching fake MediaPipe landmarks so the real rule engine runs live!
+    const lm = Array.from({ length: 33 }, () => ({ x: 0.5, y: 0.5, visibility: 0.99 }));
+    const shOffX = mode === 2 ? 0.095 : 0.125;
+    const headTilt = mode === 1 ? 0.012 : 0.0;
+    lm[0] = { x: 0.40 + sway, y: 0.29 + headBob, visibility: 1 };
+    lm[2] = { x: 0.385 + sway, y: 0.282 + headBob + headTilt, visibility: 1 };
+    lm[5] = { x: 0.415 + sway, y: 0.282 + headBob - headTilt, visibility: 1 };
+    lm[11] = { x: 0.40 - shOffX + sway, y: 0.365 + (mode === 1 ? -0.008 : 0), visibility: 1 };
+    lm[12] = { x: 0.40 + shOffX + sway, y: 0.365 + (mode === 1 ? 0.008 : 0), visibility: 1 };
+    // Arms: mode 0 = stiff hanging straight down; mode 1/2 = hand on hip / relaxed
+    if (mode === 0) {
+      lm[13] = { x: 0.40 - shOffX - 0.02 + sway, y: 0.47, visibility: 1 };
+      lm[15] = { x: 0.40 - shOffX - 0.02 + sway, y: 0.57, visibility: 1 };
+      lm[14] = { x: 0.40 + shOffX + 0.02 + sway, y: 0.47, visibility: 1 };
+      lm[16] = { x: 0.40 + shOffX + 0.02 + sway, y: 0.57, visibility: 1 };
+    } else {
+      lm[13] = { x: 0.40 - shOffX - 0.07 + sway, y: 0.46, visibility: 1 };
+      lm[15] = { x: 0.40 - 0.055 + sway, y: 0.51, visibility: 1 };
+      lm[14] = { x: 0.40 + shOffX + 0.04 + sway, y: 0.47, visibility: 1 };
+      lm[16] = { x: 0.40 + 0.065 + sway, y: 0.54, visibility: 1 };
+    }
+    lm[23] = { x: 0.40 - 0.08 + sway, y: 0.58, visibility: 1 };
+    lm[24] = { x: 0.40 + 0.08 + sway, y: 0.58, visibility: 1 };
+    lm[25] = { x: 0.40 - 0.085 + sway, y: 0.72, visibility: 1 };
+    lm[26] = { x: 0.40 + 0.085 + sway, y: 0.72, visibility: 1 };
+    lm[27] = { x: 0.40 - 0.085 + sway, y: 0.87, visibility: 0.4 };
+    lm[28] = { x: 0.40 + 0.085 + sway, y: 0.87, visibility: 0.4 };
+
+    overlay.width = w;
+    overlay.height = h;
+    drawSkeleton(lm, w, h, false);
+
+    const now = performance.now();
+    if (now - lastTipUpdate > 900) {
+      const res = analyzePose(lm);
+      coachMetrics.textContent = res.metrics + "（演示中）";
+      coachTip.textContent = res.tip;
+      coachScript.textContent = res.script;
+      lastTipUpdate = now;
+    }
+
+    // Subtle simulated crosshair sway in demo mode
+    const ox = Math.sin(t * 0.9) * 14;
+    const oy = Math.cos(t * 0.7) * 9;
+    levelDot.style.transform = `translate(calc(-50% + ${ox.toFixed(1)}px), calc(-50% + ${oy.toFixed(1)}px))`;
+    levelDot.classList.toggle("aligned", Math.hypot(ox, oy) < 8);
+  }
+
+  // Main Animation Loop
+  function loop() {
+    if (isDemo) {
+      renderDemoFrame();
+      requestAnimationFrame(loop);
+      return;
+    }
+    if (video.readyState >= 2) {
+      const w = overlay.width = video.clientWidth;
+      const h = overlay.height = video.clientHeight;
+      if (poseLandmarker && video.currentTime !== lastVideoTime) {
+        lastVideoTime = video.currentTime;
+        const result = poseLandmarker.detectForVideo(video, performance.now());
+        if (result.landmarks && result.landmarks.length > 0) {
+          const lm = result.landmarks[0];
+          drawSkeleton(lm, w, h, facingMode === "user");
+          const now = performance.now();
+          if (now - lastTipUpdate > 650) {
+            const res = analyzePose(lm);
+            coachMetrics.textContent = res.metrics;
+            coachTip.textContent = res.tip;
+            coachScript.textContent = res.script;
+            lastTipUpdate = now;
+          }
+        } else {
+          octx.clearRect(0, 0, w, h);
+          coachMetrics.textContent = "未检测到人像";
+        }
+      }
+    }
+    requestAnimationFrame(loop);
+  }
+
+  // Camera Start
+  async function startCamera() {
+    try {
+      if (currentStream) currentStream.getTracks().forEach((t) => t.stop());
+      currentStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode, width: { ideal: 1280 }, height: { ideal: 1920 } },
+        audio: false,
+      });
+      video.srcObject = currentStream;
+      video.classList.toggle("mirror", facingMode === "user");
+      video.style.display = "block";
+      demoCanvas.style.display = "none";
+      isDemo = false;
+      welcome.classList.add("hidden");
+      enableGyroscope();
+      if (!poseLandmarker) initPoseModel();
+      requestAnimationFrame(loop);
+    } catch (err) {
+      alert("暂时无法打开摄像头（可能没有权限或不是 HTTPS 环境），已为你切换到「演示模式」可以先体验完整功能～");
+      startDemo();
+    }
+  }
+
+  function startDemo() {
+    isDemo = true;
+    video.style.display = "none";
+    demoCanvas.style.display = "block";
+    statusDot.classList.add("ready");
+    statusText.textContent = "演示模式 · 实时骨架模拟";
+    coachModeLabel.textContent = "AI 摆姿教练（演示）";
+    welcome.classList.add("hidden");
+    requestAnimationFrame(loop);
+  }
+
+  // Gyroscope Level Guide (real sensor on mobile!)
+  function enableGyroscope() {
+    const bind = () => {
+      window.addEventListener("deviceorientation", (e) => {
+        if (isDemo || !showLevel) return;
+        const beta = (e.beta ?? 90) - 90;  // vertical phone upright ~90 deg
+        const gamma = e.gamma ?? 0;
+        const ox = Math.max(-28, Math.min(28, gamma * 1.4));
+        const oy = Math.max(-28, Math.min(28, beta * 1.1));
+        levelDot.style.transform = `translate(calc(-50% + ${ox.toFixed(1)}px), calc(-50% + ${oy.toFixed(1)}px))`;
+        levelDot.classList.toggle("aligned", Math.hypot(ox, oy) < 8);
+      });
+    };
+    if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function") {
+      DeviceOrientationEvent.requestPermission().then((state) => {
+        if (state === "granted") bind();
+      }).catch(() => {});
+    } else {
+      bind();
+    }
+  }
+
+  // Capture photo WITH live filter (without UI/skeleton!)
+  function capturePhoto() {
+    flashEl.classList.add("show");
+    setTimeout(() => flashEl.classList.remove("show"), 90);
+
+    const src = isDemo ? demoCanvas : video;
+    const sw = isDemo ? demoCanvas.width : video.videoWidth;
+    const sh = isDemo ? demoCanvas.height : video.videoHeight;
+    if (!sw || !sh) return;
+
+    const c = document.createElement("canvas");
+    c.width = sw;
+    c.height = sh;
+    const ctx = c.getContext("2d");
+
+    // Apply CSS filter onto captured canvas
+    const filterMap = {
+      "filter-none": "none",
+      "filter-fuji": "contrast(1.06) saturate(0.88) brightness(1.02) sepia(0.08) hue-rotate(-3deg)",
+      "filter-dark": "contrast(1.22) brightness(0.84) saturate(0.76) sepia(0.06)",
+      "filter-fresh": "brightness(1.08) contrast(0.95) saturate(1.08) hue-rotate(4deg)",
+    };
+    ctx.filter = filterMap[currentFilter] || "none";
+    if (!isDemo && facingMode === "user") {
+      ctx.translate(sw, 0);
+      ctx.scale(-1, 1);
+    }
+    ctx.drawImage(src, 0, 0, sw, sh);
+
+    const url = c.toDataURL("image/jpeg", 0.94);
+    previewImg.src = url;
+    btnDownload.href = url;
+    previewModal.classList.add("show");
+  }
+
+  // Event Bindings
+  document.getElementById("btn-start-cam").addEventListener("click", startCamera);
+  document.getElementById("btn-start-demo").addEventListener("click", startDemo);
+  document.getElementById("btn-shutter").addEventListener("click", capturePhoto);
+  document.getElementById("btn-close-preview").addEventListener("click", () => previewModal.classList.remove("show"));
+
+  document.getElementById("btn-flip").addEventListener("click", () => {
+    if (isDemo) return;
+    facingMode = facingMode === "environment" ? "user" : "environment";
+    startCamera();
+  });
+
+  document.getElementById("btn-next-tip").addEventListener("click", () => {
+    tipCycleIdx++;
+    const pool = SCENE_SCRIPTS[currentScene];
+    const preset = pool[tipCycleIdx % pool.length];
+    coachTip.textContent = preset.tip;
+    coachScript.textContent = preset.script;
+    lastTipUpdate = performance.now() + 2600; // pause auto-overwrite briefly so user can read
+  });
+
+  document.getElementById("btn-grid").addEventListener("click", (e) => {
+    showGrid = !showGrid;
+    gridEl.classList.toggle("hidden", !showGrid);
+    e.currentTarget.classList.toggle("active", showGrid);
+  });
+  document.getElementById("btn-skel").addEventListener("click", (e) => {
+    showSkeleton = !showSkeleton;
+    if (!showSkeleton) octx.clearRect(0, 0, overlay.width, overlay.height);
+    e.currentTarget.classList.toggle("active", showSkeleton);
+  });
+  document.getElementById("btn-level").addEventListener("click", (e) => {
+    showLevel = !showLevel;
+    levelEl.classList.toggle("hidden", !showLevel);
+    e.currentTarget.classList.toggle("active", showLevel);
+  });
+
+  document.querySelectorAll("#scene-row .pill").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("#scene-row .pill").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      currentScene = btn.dataset.scene;
+      tipCycleIdx = 0;
+      const preset = SCENE_SCRIPTS[currentScene][0];
+      coachTip.textContent = preset.tip;
+      coachScript.textContent = preset.script;
+      lastTipUpdate = performance.now() + 2400;
+    });
+  });
+
+  document.querySelectorAll("#filter-row .pill").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("#filter-row .pill").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      currentFilter = btn.dataset.filter;
+      video.className = `${facingMode === "user" ? "mirror " : ""}${currentFilter}`;
+      demoCanvas.className = currentFilter;
+    });
+  });
+</script>
+</body>
+</html>
